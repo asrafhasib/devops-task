@@ -172,7 +172,7 @@ services:
     networks: [observability]
 
   grafana:
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.4.0
     profiles: [monitoring]
     container_name: grafana
     environment:
