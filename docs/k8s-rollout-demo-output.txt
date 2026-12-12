@@ -1,0 +1,7 @@
+### Build and load 1.1.0
+
+$ docker build -q --build-arg APP_VERSION=1.1.0 -t devops-task-app:1.1.0 /home/asraf/devops-task
+sha256:670f8973b1943c956e6d055ee642126426498f7fa82c41171aa189f10f1bc573
+
+$ kind load docker-image devops-task-app:1.1.0 --name devops-task
+./scripts/k8s-rollout-demo.sh: line 25: kind: command not found
