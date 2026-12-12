@@ -1,5 +1,28 @@
-# Usage:  docker compose up -d --build
+# Usage
+#   App only:                docker compose up -d --build
+#   App + observability:     docker compose --profile monitoring up -d --build
+#
+# Only the app (8080) and Grafana (3000) publish ports on the host.
+# Everything else talks over the internal "observability" network.
+
 name: devops-task
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+networks:
+  frontend: {}
+  observability:
+    internal: true # no route to the outside world, no host exposure
+
+volumes:
+  prometheus-data: {}
+  loki-data: {}
+  grafana-data: {}
+  alloy-data: {}
 
 services:
   app:
@@ -36,3 +59,140 @@ services:
         reservations:
           cpus: "0.10"
           memory: 64M
+    labels:
+      # Picked up by Alloy to decide which containers carry JSON app logs
+      logging.format: json
+    logging: *default-logging
+    networks: [frontend, observability]
+
+  # ----------------------------- observability -----------------------------
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=5GB
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1G }
+    logging: *default-logging
+    networks: [observability]
+
+  loki:
+    image: grafana/loki:3.5.3
+    profiles: [monitoring]
+    container_name: loki
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    volumes:
+      - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1G }
+    logging: *default-logging
+    networks: [observability]
+
+  alloy:
+    image: grafana/alloy:v1.10.0
+    profiles: [monitoring]
+    container_name: alloy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+      # Read-only Docker API access for service discovery + log tailing.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512M }
+    logging: *default-logging
+    networks: [observability]
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    profiles: [monitoring]
+    container_name: node-exporter
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run/credentials/.+|var/lib/docker/.+|var/lib/containers/storage/.+)($$|/)
+    pid: host # needed for accurate process/CPU stats of the host
+    volumes:
+      - /:/host:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.25", memory: 128M }
+    logging: *default-logging
+    networks: [observability]
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.52.1
+    profiles: [monitoring]
+    container_name: cadvisor
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --disable_metrics=percpu,sched,tcp,udp,disk,diskIO,hugetlb,referenced_memory,advtcp
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service
+    privileged: true # required to read cgroup stats for every container
+    devices:
+      - /dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+    logging: *default-logging
+    networks: [observability]
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    profiles: [monitoring]
+    container_name: grafana
+    environment:
+      # Credentials come from .env (git-ignored); compose refuses to start without them.
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?set GRAFANA_ADMIN_USER in .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/application.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on: [prometheus, loki]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512M }
+    logging: *default-logging
+    networks: [observability, frontend]
