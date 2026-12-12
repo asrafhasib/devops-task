@@ -40,7 +40,7 @@ jobs:
       image: ${{ steps.meta.outputs.image_sha }}
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Compute version and tags
         id: meta
@@ -62,7 +62,7 @@ jobs:
           echo "### Release ${version} (${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v5
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_CI_PUSH_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -82,16 +82,16 @@ jobs:
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: steps.exists.outputs.found == 'false'
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: steps.exists.outputs.found == 'false'
 
       # Security gate on the exact Dockerfile + deps before anything is pushed.
       - name: Build amd64 for scanning
         if: steps.exists.outputs.found == 'false'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -102,7 +102,7 @@ jobs:
 
       - name: Trivy - block on CRITICAL
         if: steps.exists.outputs.found == 'false'
-        uses: aquasecurity/trivy-action@v0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           version: ${{ env.TRIVY_VERSION }}
           image-ref: scan:${{ github.sha }}
@@ -113,7 +113,7 @@ jobs:
       - name: Build and push linux/amd64 + linux/arm64
         id: build
         if: steps.exists.outputs.found == 'false'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
