@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Secrets / local config
+.env
+*.pem
+k8s/secret.yaml
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+.terraform.tfstate.lock.info
+# Lock file IS committed (provider pinning): .terraform.lock.hcl
+
+# Health script output
+health_log.txt*
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
