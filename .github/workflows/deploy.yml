@@ -1,0 +1,106 @@
+# Reusable deploy job: deploy an image to one environment's EC2 instance via
+# SSM Run Command, smoke-test /health from outside, roll back on failure.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      image:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    timeout-minutes: 20
+    env:
+      IMAGE: ${{ inputs.image }}
+      VERSION: ${{ inputs.version }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      APP_URL: ${{ vars.APP_URL }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Validate inputs
+        run: |
+          # The image ref ends up in a shell command on the host: allow only safe characters.
+          [[ "${IMAGE}" =~ ^[a-z0-9.-]+/[a-z0-9._/-]+:[a-f0-9]{40}$ ]] || { echo "invalid image ref"; exit 1; }
+          [[ "${INSTANCE_ID}" =~ ^i-[a-f0-9]+$ ]] || { echo "EC2_INSTANCE_ID variable not set"; exit 1; }
+
+      - name: Configure AWS credentials (OIDC, environment-scoped role)
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-deploy-${{ inputs.environment }}-${{ github.run_id }}
+
+      - name: Deploy via SSM (host smoke test + automatic rollback)
+        id: deploy
+        run: |
+          set -euo pipefail
+          run_ssm() {
+            local cmd="$1" id status
+            id=$(aws ssm send-command \
+              --instance-ids "${INSTANCE_ID}" \
+              --document-name AWS-RunShellScript \
+              --comment "gha ${GITHUB_RUN_ID} ${VERSION}" \
+              --timeout-seconds 600 \
+              --parameters "$(jq -nc --arg c "${cmd}" '{commands: [$c]}')" \
+              --query Command.CommandId --output text)
+            echo "SSM command id: ${id}" >&2
+            for _ in $(seq 1 120); do
+              sleep 5
+              status=$(aws ssm get-command-invocation --command-id "${id}" \
+                --instance-id "${INSTANCE_ID}" --query Status --output text 2>/dev/null || echo Pending)
+              case "${status}" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+            done
+            aws ssm get-command-invocation --command-id "${id}" --instance-id "${INSTANCE_ID}" \
+              --query '[StandardOutputContent, StandardErrorContent]' --output text >&2 || true
+            [[ "${status}" == "Success" ]]
+          }
+          if run_ssm "/usr/local/bin/deploy-app.sh ${IMAGE}"; then
+            echo "Deployed ${VERSION} to ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Deploy failed on host; deploy-app.sh restored the previous version."
+            echo "Deploy of ${VERSION} FAILED - host rolled back automatically" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # make the helper available to the rollback step
+          declare -f run_ssm > /tmp/run_ssm.sh
+
+      - name: External smoke test (through the security group)
+        id: smoke
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS -m 5 "${APP_URL}/health"; then
+              echo
+              body=$(curl -fsS -m 5 "${APP_URL}/")
+              echo "${body}"
+              grep -q "\"version\":\"${VERSION}\"" <<<"${body}" || { echo "::error::wrong version served"; exit 1; }
+              exit 0
+            fi
+            echo "attempt ${i} failed, retrying"; sleep 3
+          done
+          echo "::error::${APP_URL}/health not reachable"
+          exit 1
+
+      - name: Roll back to previous image
+        if: failure() && steps.deploy.outcome == 'success' && steps.smoke.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          source /tmp/run_ssm.sh
+          run_ssm "/usr/local/bin/deploy-app.sh --rollback"
+          echo "Rolled back ${{ inputs.environment }} to the previous image" >> "$GITHUB_STEP_SUMMARY"
