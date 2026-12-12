@@ -1,0 +1,182 @@
+# CI - runs on every pull request, and is reused by cd.yml as the first stage
+# of every push to main (same gates, no copy/paste drift).
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11" # matches the distroless runtime
+  TRIVY_VERSION: v0.69.3 # known-safe release (see README: supply-chain note)
+
+jobs:
+  # ---------------------------------------------------------------------------
+  lint-and-test:
+    name: Lint, unit tests, coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Ruff lint
+        run: ruff check --output-format=github .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Unit tests with coverage (fails under 85%)
+        run: pytest
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo "### Test coverage"
+            coverage report --format=markdown
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  lint-infra:
+    name: Dockerfile, shell, Terraform, Kubernetes, Compose lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: hadolint (Dockerfile)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: shellcheck (all shell scripts)
+        run: |
+          shellcheck --version
+          shellcheck --severity=style --external-sources scripts/*.sh
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.13.0"
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff terraform
+
+      - name: terraform validate (all stacks)
+        run: |
+          for dir in terraform terraform/shared terraform/bootstrap; do
+            echo "::group::validate ${dir}"
+            terraform -chdir="${dir}" init -backend=false -input=false
+            terraform -chdir="${dir}" validate
+            echo "::endgroup::"
+          done
+
+      - name: kubeconform (rendered kustomize manifests)
+        run: |
+          kubectl kustomize k8s > /tmp/rendered.yaml
+          docker run --rm -i ghcr.io/yannh/kubeconform:v0.7.0 \
+            -strict -summary -kubernetes-version 1.33.0 - < /tmp/rendered.yaml
+
+      - name: docker compose config
+        run: |
+          cp .env.example .env
+          docker compose --profile monitoring config --quiet
+
+  # ---------------------------------------------------------------------------
+  build-and-scan:
+    name: Build image, Trivy scan, smoke test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to the Security tab
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image (amd64, loaded locally)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          push: false
+          tags: devops-task-app:ci-${{ github.sha }}
+          build-args: |
+            APP_VERSION=0.0.0-ci.${{ github.run_number }}
+            VCS_REF=${{ github.sha }}
+          cache-from: type=gha,scope=app-amd64
+          cache-to: type=gha,mode=max,scope=app-amd64
+
+      - name: Image size
+        run: |
+          size=$(docker image inspect devops-task-app:ci-${{ github.sha }} --format '{{.Size}}')
+          echo "### Image size: $((size / 1024 / 1024)) MiB" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trivy - fail on CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@v0.35.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: devops-task-app:ci-${{ github.sha }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true # only fail on CVEs that actually have a fix available
+          exit-code: "1"
+          format: table
+
+      - name: Trivy - HIGH+CRITICAL report (SARIF, non-blocking)
+        if: always()
+        uses: aquasecurity/trivy-action@v0.35.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: devops-task-app:ci-${{ github.sha }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+          format: sarif
+          output: trivy-results.sarif
+          skip-setup-trivy: true
+
+      - name: Upload SARIF
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-image
+
+      - name: Container smoke test (non-root, read-only rootfs)
+        run: |
+          docker run -d --name smoke --read-only --cap-drop ALL -p 8080:8080 \
+            devops-task-app:ci-${{ github.sha }}
+          for i in $(seq 1 20); do
+            curl -fsS http://localhost:8080/health && break
+            sleep 1
+          done
+          curl -fsS http://localhost:8080/ | tee /tmp/root.json
+          grep -q '"Hello from DevOps Task!"' /tmp/root.json
+          curl -fsS http://localhost:8080/metrics | grep -q http_requests_total
+          test "$(docker inspect smoke --format '{{.Config.User}}')" = "65532:65532"
+          docker stop -t 25 smoke   # graceful SIGTERM
+          docker logs smoke | tail -n 5
