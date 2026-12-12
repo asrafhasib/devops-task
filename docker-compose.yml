@@ -124,7 +124,7 @@ services:
     networks: [observability]
 
   node-exporter:
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.13.1
     profiles: [monitoring]
     container_name: node-exporter
     command:
