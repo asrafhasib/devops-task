@@ -1,0 +1,21 @@
+[Unit]
+Description=Collect host health metrics (system_health.sh)
+Documentation=https://github.com/CHANGE_ME/devops-task#step-6-linux-automation
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Exit codes 1 (warning) and 2 (critical) are expected results, not unit failures.
+SuccessExitStatus=1 2
+ExecStart=/usr/local/bin/system_health.sh --json --quiet --log-file /var/log/system_health/health_log.txt
+# Optional webhook: put HEALTH_WEBHOOK_URL=... in this root-only file.
+EnvironmentFile=-/etc/default/system-health
+User=root
+Nice=10
+# Hardening - the script only needs to read /proc and write its log directory.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/var/log/system_health
+LogsDirectory=system_health

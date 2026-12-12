@@ -1,0 +1,93 @@
+// Grafana Alloy: discover every Docker container, tail its logs, parse the
+// app's JSON logs, ship everything to Loki.
+//
+// Label policy (keep Loki index small):
+//   labels              -> container, service, compose_project, level   (bounded)
+//   structured metadata -> method, path, status                          (filterable, not indexed)
+//   never a label       -> request id, client IP, duration, message      (unbounded)
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+discovery.relabel "containers" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "compose_project"
+  }
+
+  // Containers opt in to JSON parsing with the label logging.format=json
+  rule {
+    source_labels = ["__meta_docker_container_label_logging_format"]
+    target_label  = "log_format"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.containers.receiver]
+}
+
+loki.process "containers" {
+  forward_to = [loki.write.default.receiver]
+
+  stage.match {
+    selector = "{log_format=\"json\"}"
+
+    stage.json {
+      expressions = {
+        level  = "level",
+        method = "method",
+        path   = "path",
+        status = "status",
+        ts     = "ts",
+      }
+    }
+
+    stage.timestamp {
+      source = "ts"
+      format = "RFC3339Nano"
+    }
+
+    // level has ~5 values -> safe as an indexed label
+    stage.labels {
+      values = { level = "" }
+    }
+
+    // path is already a route template (unknown paths collapse to "unmatched")
+    // but status x method x path still multiplies, so keep them out of the index
+    stage.structured_metadata {
+      values = {
+        method = "",
+        path   = "",
+        status = "",
+      }
+    }
+  }
+
+  stage.label_drop {
+    values = ["log_format"]
+  }
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

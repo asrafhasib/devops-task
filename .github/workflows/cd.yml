@@ -1,0 +1,161 @@
+# CD - on every push to main:
+#   CI gates -> build & scan -> multi-arch push to ECR (SHA + semver tags)
+#   -> sign -> deploy to staging EC2 (smoke test + auto-rollback)
+#   -> deploy to production (requires approval on the "production" environment)
+name: CD
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false # never cancel a deploy half-way
+
+env:
+  TRIVY_VERSION: v0.69.3
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      security-events: write
+
+  build-push:
+    name: Build, scan, push multi-arch image
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # OIDC -> AWS (no long-lived keys) and keyless cosign signing
+    outputs:
+      image: ${{ steps.meta.outputs.image_sha }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute version and tags
+        id: meta
+        env:
+          REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+          REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+        run: |
+          major_minor=$(tr -d '[:space:]' < VERSION)            # e.g. 1.0
+          [[ "${major_minor}" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "VERSION must be MAJOR.MINOR"; exit 1; }
+          version="${major_minor}.${GITHUB_RUN_NUMBER}"         # e.g. 1.0.42 (monotonic)
+          image="${REGISTRY}/${REPOSITORY}"
+          {
+            echo "version=${version}"
+            echo "image=${image}"
+            echo "image_sha=${image}:${GITHUB_SHA}"
+            echo "tags=${image}:${GITHUB_SHA},${image}:${version}"
+            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Release ${version} (${GITHUB_SHA::7})" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_CI_PUSH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-push-${{ github.run_id }}
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Skip if this commit was already pushed (re-run safe, tags are immutable)
+        id: exists
+        run: |
+          if aws ecr describe-images --repository-name "${{ vars.ECR_REPOSITORY }}" \
+               --image-ids imageTag="${GITHUB_SHA}" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "Image for ${GITHUB_SHA} already exists - skipping build."
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-qemu-action@v3
+        if: steps.exists.outputs.found == 'false'
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.found == 'false'
+
+      # Security gate on the exact Dockerfile + deps before anything is pushed.
+      - name: Build amd64 for scanning
+        if: steps.exists.outputs.found == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: scan:${{ github.sha }}
+          build-args: APP_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha,scope=app-amd64
+          cache-to: type=gha,mode=max,scope=app-amd64
+
+      - name: Trivy - block on CRITICAL
+        if: steps.exists.outputs.found == 'false'
+        uses: aquasecurity/trivy-action@v0.35.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Build and push linux/amd64 + linux/arm64
+        id: build
+        if: steps.exists.outputs.found == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+          cache-from: |
+            type=gha,scope=app-amd64
+            type=gha,scope=app-multiarch
+          cache-to: type=gha,mode=max,scope=app-multiarch
+          provenance: mode=max # SLSA provenance attestation
+          sbom: true # SPDX SBOM attached to the image
+
+      - uses: sigstore/cosign-installer@v3
+        if: steps.exists.outputs.found == 'false'
+
+      - name: Sign image (keyless, GitHub OIDC identity)
+        if: steps.exists.outputs.found == 'false'
+        run: cosign sign --yes "${{ steps.meta.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+  deploy-staging:
+    needs: build-push
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      image: ${{ needs.build-push.outputs.image }}
+      version: ${{ needs.build-push.outputs.version }}
+    permissions:
+      contents: read
+      id-token: write
+
+  deploy-production:
+    needs: [build-push, deploy-staging]
+    if: vars.ENABLE_PRODUCTION_DEPLOY == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production # protected environment: required reviewers
+      image: ${{ needs.build-push.outputs.image }}
+      version: ${{ needs.build-push.outputs.version }}
+    permissions:
+      contents: read
+      id-token: write

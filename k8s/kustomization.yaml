@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: devops-task
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: devops-task
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - hpa.yaml
+  - pdb.yaml
+
+# Change the deployed version with:
+#   (cd k8s && kustomize edit set image devops-task-app=devops-task-app:1.1.0)
+# or imperatively for the demo:
+#   kubectl -n devops-task set image deployment/devops-task-app app=devops-task-app:1.1.0
+images:
+  - name: devops-task-app
+    newName: devops-task-app
+    newTag: 1.0.0

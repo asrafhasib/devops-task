@@ -1,0 +1,6 @@
+# Alternative to the systemd timer. Install with:
+#   sudo install -m 0644 scripts/cron/system-health.cron /etc/cron.d/system-health
+# Runs every 5 minutes as root; stderr goes to syslog via logger.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/5 * * * * root /usr/local/bin/system_health.sh --json --quiet --log-file /var/log/system_health/health_log.txt 2>&1 | logger -t system_health
