@@ -38,6 +38,12 @@ variable "github_repository" {
   description = "owner/repo allowed to push images"
 }
 
+variable "github_oidc_sub_prefix" {
+  type        = string
+  description = "Subject prefix for GitHub's immutable OIDC subject (sub_claim_prefix). Empty = classic format only."
+  default     = ""
+}
+
 variable "create_github_oidc_provider" {
   type        = bool
   description = "Only one GitHub OIDC provider can exist per account; set false if it already exists"
@@ -127,7 +133,10 @@ data "aws_iam_policy_document" "ci_push_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:ref:refs/heads/main"]
+      values = compact([
+        "repo:${var.github_repository}:ref:refs/heads/main",
+        var.github_oidc_sub_prefix == "" ? "" : "${var.github_oidc_sub_prefix}:ref:refs/heads/main",
+      ])
     }
   }
 }
