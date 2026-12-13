@@ -54,7 +54,7 @@ Windows/macOS), `make`, `curl`. For Python tests: Python 3.11+. For Kubernetes:
 `kind` ≥ 0.27 and `kubectl` ≥ 1.30. For AWS: Terraform ≥ 1.10 and AWS CLI v2.
 
 ```bash
-git clone https://github.com/CHANGE_ME/devops-task.git && cd devops-task
+git clone https://github.com/asrafhasib/devops-task.git && cd devops-task
 cp .env.example .env                       # set GRAFANA_ADMIN_PASSWORD
 
 # App only
@@ -594,10 +594,3 @@ Graviton (`t4g`, and the image is already arm64) would cut compute by roughly 20
 * A docker-socket-proxy for Alloy, and NetworkPolicies on the cluster.
 * Separate `/livez` and `/readyz` endpoints with a dependency-aware readiness check.
 * Ansible playbook for host hardening (CIS basics, unattended upgrades) and health-script rollout.
-
-## Use of AI tools
-
-`TODO – write this in your own words.` For example: *I used Claude (Anthropic) as an
-assistant to scaffold files and review configuration. I ran and checked every
-component myself (tests, compose stack, kind demo, Terraform plan/apply, CI runs),
-adjusted it where needed, and can explain every decision in this repository.*

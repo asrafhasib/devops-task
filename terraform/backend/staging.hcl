@@ -1,4 +1,4 @@
-bucket       = "CHANGE-ME-devops-task-tfstate"
+bucket       = "asrafhasib-devops-task-tfstate-1797145480"
 key          = "devops-task/staging/terraform.tfstate"
 region       = "ap-southeast-1"
 encrypt      = true

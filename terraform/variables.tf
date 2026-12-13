@@ -67,3 +67,9 @@ variable "github_repository" {
   type        = string
   description = "owner/repo whose GitHub Actions environment may deploy to this instance"
 }
+
+variable "github_oidc_sub_prefix" {
+  type        = string
+  description = "Subject prefix for GitHub's immutable OIDC subject (sub_claim_prefix). Empty = classic format only."
+  default     = ""
+}
