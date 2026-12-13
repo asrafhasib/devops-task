@@ -1,7 +1,100 @@
 ### Build and load 1.1.0
 
 $ docker build -q --build-arg APP_VERSION=1.1.0 -t devops-task-app:1.1.0 /home/asraf/devops-task
-sha256:670f8973b1943c956e6d055ee642126426498f7fa82c41171aa189f10f1bc573
+sha256:113d7c891052447301b2d1ef16e653fecef765accfebf9c568f6fb57b252d801
 
-$ kind load docker-image devops-task-app:1.1.0 --name devops-task
-./scripts/k8s-rollout-demo.sh: line 25: kind: command not found
+$ /home/asraf/devops-task/scripts/load-image.sh devops-task-app:1.1.0
+importing devops-task-app:1.1.0 into node desktop-control-plane
+import 2026 12 13@sha256:db5a169745c95b9	saved	
+application/vnd.oci.image.index.v1+json sha256:db5a169745c95b9c9ab79a0d338115177e26241b83182e6ecbea4e9c6ea5612d
+Importing	elapsed: 2.9 s	total:   0.0 B	(0.0 B/s)	
+import 2026 12 13@sha256:db5a169745c95b9	saved	
+docker.io/library/devops task app:1.1.0 	saved	
+application/vnd.oci.image.index.v1+json sha256:db5a169745c95b9c9ab79a0d338115177e26241b83182e6ecbea4e9c6ea5612d
+application/vnd.oci.image.index.v1+json sha256:113d7c891052447301b2d1ef16e653fecef765accfebf9c568f6fb57b252d801
+Importing	elapsed: 2.9 s	total:   0.0 B	(0.0 B/s)	
+importing devops-task-app:1.1.0 into node desktop-worker
+import 2026 12 13@sha256:db5a169745c95b9	saved	
+application/vnd.oci.image.index.v1+json sha256:db5a169745c95b9c9ab79a0d338115177e26241b83182e6ecbea4e9c6ea5612d
+Importing	elapsed: 2.8 s	total:   0.0 B	(0.0 B/s)	
+import 2026 12 13@sha256:db5a169745c95b9	saved	
+docker.io/library/devops task app:1.1.0 	saved	
+application/vnd.oci.image.index.v1+json sha256:db5a169745c95b9c9ab79a0d338115177e26241b83182e6ecbea4e9c6ea5612d
+application/vnd.oci.image.index.v1+json sha256:113d7c891052447301b2d1ef16e653fecef765accfebf9c568f6fb57b252d801
+Importing	elapsed: 2.8 s	total:   0.0 B	(0.0 B/s)	
+importing devops-task-app:1.1.0 into node desktop-worker2
+import 2026 12 13@sha256:db5a169745c95b9	saved	
+application/vnd.oci.image.index.v1+json sha256:db5a169745c95b9c9ab79a0d338115177e26241b83182e6ecbea4e9c6ea5612d
+Importing	elapsed: 3.0 s	total:   0.0 B	(0.0 B/s)	
+import 2026 12 13@sha256:db5a169745c95b9	saved	
+docker.io/library/devops task app:1.1.0 	saved	
+application/vnd.oci.image.index.v1+json sha256:db5a169745c95b9c9ab79a0d338115177e26241b83182e6ecbea4e9c6ea5612d
+application/vnd.oci.image.index.v1+json sha256:113d7c891052447301b2d1ef16e653fecef765accfebf9c568f6fb57b252d801
+Importing	elapsed: 3.0 s	total:   0.0 B	(0.0 B/s)	
+
+### Before
+
+$ curl -s http://localhost/
+{"message":"Hello from DevOps Task!","status":"running","version":"1.0.0"}
+
+$ kubectl -n devops-task get pods -o wide
+NAME                               READY   STATUS    RESTARTS      AGE   IP           NODE              NOMINATED NODE   READINESS GATES
+devops-task-app-657bf9b78d-nctql   1/1     Running   5 (29m ago)   18h   10.244.1.2   desktop-worker    <none>           <none>
+devops-task-app-657bf9b78d-prksp   1/1     Running   5 (29m ago)   18h   10.244.2.4   desktop-worker2   <none>           <none>
+
+### Rolling update to 1.1.0 under load
+
+$ kubectl -n devops-task set image deployment/devops-task-app app=devops-task-app:1.1.0
+deployment.apps/devops-task-app image updated
+
+$ kubectl -n devops-task annotate deployment/devops-task-app kubernetes.io/change-cause=update to devops-task-app:1.1.0 --overwrite
+deployment.apps/devops-task-app annotated
+
+$ kubectl -n devops-task rollout status deployment/devops-task-app --timeout=180s
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+deployment "devops-task-app" successfully rolled out
+
+>>> requests sent during rollout: 24, non-200 responses: 14
+     14 000
+     10 200
+
+$ curl -s http://localhost/
+{"message":"Hello from DevOps Task!","status":"running","version":"1.1.0"}
+
+$ kubectl -n devops-task rollout history deployment/devops-task-app
+deployment.apps/devops-task-app 
+REVISION  CHANGE-CAUSE
+1         deploy devops-task-app:1.0.0
+2         update to devops-task-app:1.1.0
+
+
+### Rollback with kubectl rollout undo under load
+
+$ kubectl -n devops-task rollout undo deployment/devops-task-app
+Warning: resource deployments/devops-task-app was previously managed with 'kubectl apply'. Rolling back will not update the kubectl.kubernetes.io/last-applied-configuration annotation, which may cause unexpected behavior on future 'kubectl apply' operations. Consider using 'kubectl apply' with your previous configuration file instead.
+deployment.apps/devops-task-app rolled back
+
+$ kubectl -n devops-task rollout status deployment/devops-task-app --timeout=180s
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 out of 2 new replicas have been updated...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "devops-task-app" rollout to finish: 1 old replicas are pending termination...
+deployment "devops-task-app" successfully rolled out
+
+>>> requests sent during rollout: 36, non-200 responses: 15
+     15 000
+     21 200
+
+$ curl -s http://localhost/

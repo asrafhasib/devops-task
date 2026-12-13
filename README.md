@@ -54,7 +54,7 @@ Windows/macOS), `make`, `curl`. For Python tests: Python 3.11+. For Kubernetes:
 `kind` ≥ 0.27 and `kubectl` ≥ 1.30. For AWS: Terraform ≥ 1.10 and AWS CLI v2.
 
 ```bash
-git clone https://github.com/CHANGE_ME/devops-task.git && cd devops-task
+git clone https://github.com/asrafhasib/devops-task.git && cd devops-task
 cp .env.example .env                       # set GRAFANA_ADMIN_PASSWORD
 
 # App only

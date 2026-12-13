@@ -13,7 +13,7 @@ set -euo pipefail
 CLUSTER_NAME="${CLUSTER_NAME:-devops-task}"
 NAMESPACE="${NAMESPACE:-devops-task}"
 NEW_VERSION="${NEW_VERSION:-1.1.0}"
-URL="${URL:-http://localhost:8081/}"
+URL="${URL:-http://localhost/}"
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_FILE="${REPO_ROOT}/docs/k8s-rollout-demo-output.txt"
 DEPLOY="deployment/devops-task-app"
@@ -63,10 +63,13 @@ stop_load() {
 
 echo "### Build and load ${NEW_VERSION}"
 run docker build -q --build-arg "APP_VERSION=${NEW_VERSION}" -t "devops-task-app:${NEW_VERSION}" "${REPO_ROOT}"
-run kind load docker-image "devops-task-app:${NEW_VERSION}" --name "${CLUSTER_NAME}"
+run "${REPO_ROOT}/scripts/load-image.sh" "devops-task-app:${NEW_VERSION}"
 
 echo; echo "### Before"
-run curl -s "${URL}"; echo
+printf '\n$ curl -s %s\n' "${URL}"
+curl -fsS --retry 15 --retry-delay 2 --retry-all-errors "${URL}" ||
+  { echo "[ERROR] ${URL} is not reachable - check the ingress (RUNBOOK 5.5) or set URL=..."; exit 1; }
+echo
 run "${K[@]}" get pods -o wide
 
 echo; echo "### Rolling update to ${NEW_VERSION} under load"
