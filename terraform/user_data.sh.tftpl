@@ -1,0 +1,42 @@
+#!/bin/bash
+# EC2 bootstrap (Amazon Linux 2023), rendered by Terraform templatefile().
+# Installs Docker + the ECR credential helper, writes the app/deploy config,
+# installs /usr/local/bin/deploy-app.sh and (optionally) starts the first image.
+set -euxo pipefail
+exec > >(tee -a /var/log/user-data.log) 2>&1
+
+dnf -y update --security
+dnf -y install docker amazon-ecr-credential-helper
+systemctl enable --now docker
+
+# Docker authenticates to ECR with the instance role - no passwords on disk.
+mkdir -p /root/.docker
+cat > /root/.docker/config.json <<'JSON'
+{ "credHelpers": { "${ecr_registry}": "ecr-login" } }
+JSON
+
+# Configuration read by deploy-app.sh
+mkdir -p /etc/devops-task /var/lib/devops-task
+cat > /etc/devops-task/deploy.env <<'ENV'
+AWS_REGION=${aws_region}
+LOG_GROUP=${log_group_name}
+HOST_PORT=${app_port}
+CONTAINER_NAME=devops-task-app
+ENV
+
+# Non-secret runtime configuration passed into the container
+cat > /etc/devops-task/app.env <<'ENV'
+APP_ENV=${environment}
+LOG_LEVEL=${app_log_level}
+PORT=8080
+ENV
+chmod 0640 /etc/devops-task/*.env
+
+echo '${deploy_script_b64}' | base64 -d > /usr/local/bin/deploy-app.sh
+chmod 0755 /usr/local/bin/deploy-app.sh
+
+%{ if initial_image != "" ~}
+/usr/local/bin/deploy-app.sh '${initial_image}' || echo "initial deploy failed; waiting for CI"
+%{ else ~}
+echo "No initial image configured; the first CI/CD run will deploy the app."
+%{ endif ~}
