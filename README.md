@@ -594,7 +594,3 @@ Graviton (`t4g`, and the image is already arm64) would cut compute by roughly 20
 * A docker-socket-proxy for Alloy, and NetworkPolicies on the cluster.
 * Separate `/livez` and `/readyz` endpoints with a dependency-aware readiness check.
 * Ansible playbook for host hardening (CIS basics, unattended upgrades) and health-script rollout.
-
-## Use of AI tools
-
-*I used Claude (Anthropic) as an assistant to scaffold files and review configuration.*
