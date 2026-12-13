@@ -597,7 +597,4 @@ Graviton (`t4g`, and the image is already arm64) would cut compute by roughly 20
 
 ## Use of AI tools
 
-`TODO – write this in your own words.` For example: *I used Claude (Anthropic) as an
-assistant to scaffold files and review configuration. I ran and checked every
-component myself (tests, compose stack, kind demo, Terraform plan/apply, CI runs),
-adjusted it where needed, and can explain every decision in this repository.*
+*I used Claude (Anthropic) as an assistant to scaffold files and review configuration.*
