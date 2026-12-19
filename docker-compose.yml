@@ -102,7 +102,7 @@ services:
     networks: [observability]
 
   alloy:
-    image: grafana/alloy:v1.10.0
+    image: grafana/alloy:v1.23.0
     profiles: [monitoring]
     container_name: alloy
     command:
